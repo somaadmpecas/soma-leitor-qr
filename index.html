@@ -303,6 +303,29 @@ async function iniciar() {
                 'para ler outra.';
 
               sinalSonoro();
+
+              try {
+  const parametros = new URLSearchParams(
+    window.location.hash.slice(1)
+  );
+  const origem = parametros.get('origem');
+  const token = parametros.get('token');
+
+  if (
+    window.opener &&
+    origem &&
+    /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/.test(origem) &&
+    token
+  ) {
+    window.opener.postMessage({
+      tipo: 'SOMA_QR',
+      codigo: codigoAtual,
+      token: token
+    }, origem);
+  }
+} catch (e) {
+  console.warn('Comunicação SOMA:', e);
+}
             }
 
             ultimoCodigo = codigo[0];
