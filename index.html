@@ -1,0 +1,358 @@
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SOMA Peças - Leitor QR</title>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #f3f5f9;
+  font-family: Arial, sans-serif;
+  color: #17243b;
+}
+header {
+  background: #142b4d;
+  color: white;
+  padding: 22px;
+  text-align: center;
+}
+header h1 { margin: 0 0 8px; }
+main {
+  max-width: 650px;
+  margin: 20px auto;
+  padding: 15px;
+}
+.card {
+  background: white;
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: 0 2px 10px #00000015;
+}
+video {
+  width: 100%;
+  min-height: 180px;
+  max-height: 420px;
+  background: #111;
+  border-radius: 10px;
+}
+button, select {
+  padding: 13px;
+  border-radius: 8px;
+  font-size: 16px;
+  margin: 5px 0;
+}
+select {
+  width: 100%;
+  border: 1px solid #ccc;
+}
+button {
+  border: 0;
+  background: #142b4d;
+  color: white;
+  cursor: pointer;
+}
+button:disabled { opacity: .5; }
+.verde { background: #15803d; }
+.vermelho { background: #b91c1c; }
+#codigo {
+  background: #dcfce7;
+  color: #166534;
+  padding: 20px;
+  font-size: 26px;
+  font-weight: bold;
+  text-align: center;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+#status { line-height: 1.5; }
+small { color: #64748b; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SOMA Peças</h1>
+  Leitor QR Code
+</header>
+
+<main>
+<div class="card">
+  <video id="video" autoplay playsinline muted></video>
+
+  <p>Selecione a câmera:</p>
+  <select id="camera">
+    <option value="">Câmera padrão</option>
+  </select>
+
+  <button class="verde" id="iniciar">
+    Iniciar câmera
+  </button>
+  <button class="vermelho" id="parar">
+    Parar
+  </button>
+
+  <p id="ativa"></p>
+  <p id="status" role="status">
+    Clique em Iniciar câmera.
+  </p>
+
+  <div id="codigo">Aguardando leitura</div>
+
+  <button id="copiar" disabled>
+    Copiar código SOMA
+  </button>
+
+  <p><small>
+    Aponte a câmera ou o microscópio para
+    uma etiqueta SOMA. A leitura é realizada
+    no próprio dispositivo.
+  </small></p>
+</div>
+</main>
+
+<script>
+const el = id => document.getElementById(id);
+const video = el('video');
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d', {
+  willReadFrequently: true
+});
+
+let fluxo = null;
+let quadro = null;
+let sessao = 0;
+let codigoAtual = '';
+let ultimoCodigo = '';
+let ultimaLeitura = 0;
+let ultimoQuadro = 0;
+let audio = null;
+
+function sinalSonoro() {
+  try {
+    const o = audio.createOscillator();
+    const g = audio.createGain();
+    o.frequency.value = 880;
+    g.gain.value = 0.08;
+    o.connect(g);
+    g.connect(audio.destination);
+    o.start();
+    o.stop(audio.currentTime + 0.15);
+  } catch (e) {}
+}
+
+function parar() {
+  sessao++;
+  if (quadro !== null) {
+    cancelAnimationFrame(quadro);
+  }
+  quadro = null;
+
+  if (fluxo) {
+    fluxo.getTracks().forEach(t => t.stop());
+  }
+
+  fluxo = null;
+  video.srcObject = null;
+  el('ativa').textContent = '';
+  el('status').textContent = 'Câmera parada.';
+}
+
+async function iniciar() {
+  parar();
+  const atual = sessao;
+
+  ultimoCodigo = '';
+  ultimaLeitura = 0;
+  ultimoQuadro = 0;
+
+  try {
+    const Audio = window.AudioContext ||
+                  window.webkitAudioContext;
+    if (Audio) {
+      audio = audio || new Audio();
+      audio.resume().catch(() => {});
+    }
+  } catch (e) {}
+
+  try {
+    el('status').textContent =
+      'Solicitando acesso à câmera...';
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Câmera indisponível.');
+    }
+
+    if (typeof jsQR !== 'function') {
+      throw new Error('Biblioteca QR não carregada.');
+    }
+
+    const escolha = el('camera').value;
+
+    const stream =
+      await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: escolha
+          ? { deviceId: { exact: escolha } }
+          : {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1280 },
+              height: { ideal: 720 }
+            }
+      });
+
+    if (atual !== sessao) {
+      stream.getTracks().forEach(t => t.stop());
+      return;
+    }
+
+    fluxo = stream;
+    video.srcObject = fluxo;
+    await video.play();
+
+    if (atual !== sessao) return;
+
+    const track = fluxo.getVideoTracks()[0];
+    const idAtivo = track.getSettings().deviceId;
+
+    const dispositivos =
+      await navigator.mediaDevices.enumerateDevices();
+
+    if (atual !== sessao) return;
+
+    el('camera').replaceChildren(
+      new Option('Câmera padrão', '')
+    );
+
+    dispositivos
+      .filter(d => d.kind === 'videoinput')
+      .forEach((d, i) => {
+        if (d.deviceId) {
+          el('camera').add(new Option(
+            d.label || 'Câmera ' + (i + 1),
+            d.deviceId
+          ));
+        }
+      });
+
+    el('camera').value = idAtivo || '';
+    if (el('camera').selectedIndex < 0) {
+      el('camera').selectedIndex = 0;
+    }
+
+    el('ativa').textContent =
+      'Em uso: ' + (track.label || 'Câmera padrão');
+
+    el('status').textContent =
+      'Aponte para uma etiqueta SOMA.';
+
+    function ler(tempo) {
+      if (atual !== sessao) return;
+
+      try {
+        if (video.readyState >= 2 &&
+            video.videoWidth > 0 &&
+            tempo - ultimoQuadro >= 150) {
+
+          ultimoQuadro = tempo;
+
+          const escala =
+            Math.min(1, 960 / video.videoWidth);
+
+          canvas.width =
+            Math.round(video.videoWidth * escala);
+          canvas.height =
+            Math.round(video.videoHeight * escala);
+
+          ctx.drawImage(
+            video, 0, 0, canvas.width, canvas.height
+          );
+
+          const imagem = ctx.getImageData(
+            0, 0, canvas.width, canvas.height
+          );
+
+          const resultado = jsQR(
+            imagem.data,
+            imagem.width,
+            imagem.height,
+            { inversionAttempts: 'attemptBoth' }
+          );
+
+          const codigo = resultado
+            ? String(resultado.data)
+                .toUpperCase()
+                .match(/SOMA-P\d+-[A-Z]+/)
+            : null;
+
+          if (codigo) {
+            const agora = performance.now();
+
+            if (codigo[0] !== ultimoCodigo ||
+                agora - ultimaLeitura > 1800) {
+
+              codigoAtual = codigo[0];
+
+              el('codigo').textContent = codigoAtual;
+              el('copiar').disabled = false;
+
+              el('status').textContent =
+                'QR identificado. Retire a etiqueta ' +
+                'para ler outra.';
+
+              sinalSonoro();
+            }
+
+            ultimoCodigo = codigo[0];
+            ultimaLeitura = agora;
+          }
+        }
+
+        quadro = requestAnimationFrame(ler);
+
+      } catch (e) {
+        parar();
+        el('status').textContent = 'Erro: ' + e.message;
+      }
+    }
+
+    quadro = requestAnimationFrame(ler);
+
+  } catch (e) {
+    if (atual !== sessao) return;
+    parar();
+    el('status').textContent =
+      'Não foi possível iniciar: ' + e.message;
+  }
+}
+
+el('iniciar').onclick = iniciar;
+el('parar').onclick = parar;
+
+el('camera').onchange = () => {
+  if (fluxo) iniciar();
+};
+
+el('copiar').onclick = async () => {
+  if (!codigoAtual) return;
+
+  try {
+    await navigator.clipboard.writeText(codigoAtual);
+    el('status').textContent =
+      'Código copiado: ' + codigoAtual;
+  } catch (e) {
+    el('status').textContent =
+      'Selecione e copie o código manualmente.';
+  }
+};
+
+window.addEventListener('pagehide', parar);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) parar();
+});
+</script>
+</body>
+</html>
